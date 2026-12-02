@@ -1,8 +1,12 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useSyncExternalStore } from 'react';
 import { DndContext, DragEndEvent, closestCorners, useDroppable, useDraggable } from '@dnd-kit/core';
 import { updateApplicationStatus } from '../app/actions';
+
+const emptySubscribe = () => () => {};
+const getClientSnapshot = () => true;
+const getServerSnapshot = () => false;
 
 interface Application {
   id: string;
@@ -10,6 +14,14 @@ interface Application {
   role_title: string;
   status: string;
   date_received: string | Date;
+}
+
+interface ColumnProps {
+  id: string;
+  name: string;
+  color: string;
+  items: Application[];
+  textColor: string;
 }
 
 const COLUMNS = [
@@ -50,7 +62,7 @@ function JobCard({ app, textColor }: { app: Application, textColor: string }) {
   );
 }
 
-function Column({ id, name, color, items, textColor }: any) {
+function Column({ id, name, color, items, textColor }: ColumnProps) {
   const { setNodeRef } = useDroppable({ id });
   return (
     <div className="flex flex-col bg-surface-container-low rounded-xl p-4 shadow-sm min-h-[640px] border border-surface-container">
@@ -63,7 +75,7 @@ function Column({ id, name, color, items, textColor }: any) {
         <button className="text-on-surface-variant hover:text-on-surface"><span className="material-symbols-outlined text-[18px]">more_horiz</span></button>
       </div>
       <div ref={setNodeRef} className="flex flex-col flex-1 min-h-[500px]">
-        {items.map((app: any) => <JobCard key={app.id} app={app} textColor={textColor} />)}
+        {items.map((app) => <JobCard key={app.id} app={app} textColor={textColor} />)}
       </div>
     </div>
   );
@@ -71,10 +83,8 @@ function Column({ id, name, color, items, textColor }: any) {
 
 export default function KanbanBoard({ initialApplications }: { initialApplications: Application[] }) {
   const [applications, setApplications] = useState(initialApplications);
-  const [isMounted, setIsMounted] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-
-  useEffect(() => setIsMounted(true), []);
+  const isMounted = useSyncExternalStore(emptySubscribe, getClientSnapshot, getServerSnapshot);
 
   function handleDragEnd(event: DragEndEvent) {
     const { active, over } = event;

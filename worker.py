@@ -41,13 +41,33 @@ class GeminiDailyQuotaExceeded(Exception):
     pass
 
 
+IGNORED_HTML_TAGS = {'style', 'script', 'noscript', 'head'}
+BLOCK_HTML_TAGS = {'p', 'div', 'br', 'li', 'tr', 'td', 'th', 'section', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6'}
+
+
 class _HTMLTextExtractor(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.text = []
+        self._skip_depth = 0
+
+    def handle_starttag(self, tag, attrs):
+        tag_name = tag.lower()
+        if tag_name in IGNORED_HTML_TAGS:
+            self._skip_depth += 1
+        elif self._skip_depth == 0 and tag_name in BLOCK_HTML_TAGS:
+            self.text.append(' ')
+
+    def handle_endtag(self, tag):
+        tag_name = tag.lower()
+        if tag_name in IGNORED_HTML_TAGS and self._skip_depth > 0:
+            self._skip_depth -= 1
+        elif self._skip_depth == 0 and tag_name in BLOCK_HTML_TAGS:
+            self.text.append(' ')
 
     def handle_data(self, data):
-        self.text.append(data)
+        if self._skip_depth == 0:
+            self.text.append(data)
 
 
 def _is_transient_model_error(error):
@@ -94,11 +114,11 @@ def _email_body(payload):
         parts.extend(reversed(part.get('parts', [])))
 
     if plain_text:
-        return plain_text[0]
+        return '\n'.join(plain_text)
     if html_text:
         extractor = _HTMLTextExtractor()
-        extractor.feed(html_text[0])
-        return ' '.join(' '.join(extractor.text).split())
+        extractor.feed('\n'.join(html_text))
+        return ' '.join(''.join(extractor.text).split())
     return ''
 
 
@@ -168,6 +188,7 @@ def extract_job_data(email_text: str):
     Status MUST be one of: 'Applied', 'Interviewing', 'Rejected', 'Offer'.
     If the email is promotional or unrelated to an active application, set status to 'ignore'.
     CRITICAL: Ignore job board platforms like 'Indeed', 'LinkedIn', 'JobStreet', 'Hiredly', or 'Glassdoor' for the company name. Extract the ACTUAL hiring company.
+    Use natural capitalization for company_name and role_title (preserve acronyms such as IBM, AWS, AI, or iOS).
     
     Return EXACTLY this JSON structure:
     {"company_name": "String", "role_title": "String", "status": "String"}
@@ -240,19 +261,95 @@ def upsert_application(company_name: str, role_title: str, status: str, email_id
     ON CONFLICT (company_name, role_title) 
     DO UPDATE SET 
         status = EXCLUDED.status,
-        last_updated = CURRENT_TIMESTAMP;
+        source_email_id = EXCLUDED.source_email_id,
+        date_received = COALESCE(EXCLUDED.date_received, applications.date_received),
+        last_updated = CURRENT_TIMESTAMP
+    WHERE applications.date_received IS NULL
+       OR (EXCLUDED.date_received IS NOT NULL AND EXCLUDED.date_received >= applications.date_received);
     """
     
     with psycopg.connect(conn_string) as conn:
         with conn.cursor() as cur:
             cur.execute(upsert_query, (company_name, role_title, status, email_id, email_date))
 
+GMAIL_SEARCH_QUERY = (
+    "newer_than:30d "
+    "-category:promotions -category:social -in:sent -in:drafts "
+    "("
+    "application OR applied OR interview OR interviewing OR offer OR rejected OR "
+    "assessment OR recruiter OR candidate OR hiring OR "
+    '"next steps" OR "thank you for applying" OR '
+    "from:(greenhouse.io OR lever.co OR myworkdayjobs.com OR ashbyhq.com OR smartrecruiters.com OR icims.com)"
+    ")"
+)
+
+
+IGNORED_GMAIL_LABELS = {
+    'SENT',
+    'DRAFT',
+    'SPAM',
+    'TRASH',
+    'CATEGORY_PROMOTIONS',
+    'CATEGORY_SOCIAL',
+}
+JOB_SIGNAL_RE = re.compile(
+    r'\b(?:'
+    r'applied|application|interview|interviewing|hiring|recruiter|recruiting|'
+    r'talent|candidate|career|careers|position|role|job|employment|assessment|'
+    r'coding challenge|take-home|next steps|unfortunately|offer letter|'
+    r'job offer|extend an offer|pleased to offer|compensation|resume|cv'
+    r')\b|'
+    r'(?:greenhouse\.io|lever\.co|myworkdayjobs\.com|ashbyhq\.com|'
+    r'smartrecruiters\.com|icims\.com|workable\.com|bamboohr\.com|jobvite\.com|taleo\.net)',
+    re.IGNORECASE,
+)
+
+
+def _header_value(headers, name, default=''):
+    target = name.lower()
+    return next(
+        (header['value'] for header in headers if header.get('name', '').lower() == target),
+        default,
+    )
+
+
+def _should_skip_email(label_ids, from_header: str, subject_header: str, email_text: str) -> bool:
+    """Returns True when Gmail labels or content show the message is clearly non-job noise."""
+    if set(label_ids or ()) & IGNORED_GMAIL_LABELS:
+        return True
+    searchable = f"{from_header}\n{subject_header}\n{email_text[:2000]}"
+    return not JOB_SIGNAL_RE.search(searchable)
+
+
+def fetch_candidate_messages(service, query=GMAIL_SEARCH_QUERY, page_size=50, max_pages=5):
+    """Fetches matching Gmail message stubs across pages, ordered oldest to newest."""
+    messages = []
+    seen_ids = set()
+    page_token = None
+
+    for _ in range(max_pages):
+        request_kwargs = {'userId': 'me', 'q': query, 'maxResults': page_size}
+        if page_token:
+            request_kwargs['pageToken'] = page_token
+        results = service.users().messages().list(**request_kwargs).execute()
+        for msg in results.get('messages', []):
+            msg_id = msg.get('id')
+            if msg_id and msg_id not in seen_ids:
+                seen_ids.add(msg_id)
+                messages.append(msg)
+        page_token = results.get('nextPageToken')
+        if not page_token:
+            break
+
+    # Gmail returns newest first; reversing processes older updates before newer ones.
+    messages.reverse()
+    return messages
+
+
 def process_recent_emails(service):
     """Fetches recent emails, skips processed ones, and runs them through the pipeline safely."""
     print("Fetching recent emails...")
-    query = "newer_than:30d (application OR interview OR offer OR rejected)"
-    results = service.users().messages().list(userId='me', q=query, maxResults=50).execute()
-    messages = results.get('messages', [])
+    messages = fetch_candidate_messages(service)
 
     if not messages:
         print("No new emails found matching the criteria.")
@@ -277,15 +374,17 @@ def process_recent_emails(service):
         if msg_id in processed_ids:
             print(f"⏭️ Skipping already processed email: {msg_id}")
             continue
-            
-        attempted_count += 1
-        print(f"Processing email {attempted_count}/{max_per_run}: {msg_id}")
 
         try:
             message = service.users().messages().get(
                 userId='me', id=msg_id, format='full'
             ).execute()
             payload = message.get('payload', {})
+            headers = payload.get('headers', [])
+            label_ids = message.get('labelIds', [])
+            from_header = _header_value(headers, 'from', 'Unknown Sender')
+            subject_header = _header_value(headers, 'subject', 'No Subject')
+            date_header = _header_value(headers, 'date', None)
             email_text = _email_body(payload)
 
             if not email_text:
@@ -295,34 +394,47 @@ def process_recent_emails(service):
                 recorded_count += 1
                 continue
 
-            headers = payload.get('headers', [])
-            date_header = next(
-                (header['value'] for header in headers if header['name'].lower() == 'date'),
-                None
+            if _should_skip_email(label_ids, from_header, subject_header, email_text):
+                print(f"⏭️ Filtered out non-job email before AI call: {msg_id}")
+                record_processed_email(msg_id, 'skipped_filtered')
+                processed_ids.add(msg_id)
+                recorded_count += 1
+                continue
+
+            attempted_count += 1
+            print(f"Processing email {attempted_count}/{max_per_run}: {msg_id}")
+
+            try:
+                email_date = parsedate_to_datetime(date_header) if date_header else None
+            except (TypeError, ValueError):
+                email_date = None
+
+            combined_text = (
+                f"From: {from_header}\n"
+                f"Subject: {subject_header}\n\n"
+                f"Email Body:\n{email_text}"
             )
-            subject_header = next(
-                (header['value'] for header in headers if header['name'].lower() == 'subject'),
-                'No Subject'
-            )
-            email_date = parsedate_to_datetime(date_header) if date_header else None
-            combined_text = f"Subject: {subject_header}\n\nEmail Body:\n{email_text}"
             extracted_data = extract_job_data(combined_text)
 
-            company_name = extracted_data['company_name'].title()
-            role_title = extracted_data['role_title'].title()
+            company_name = extracted_data['company_name']
+            role_title = extracted_data['role_title']
             status = extracted_data['status']
 
-            upsert_application(company_name, role_title, status, msg_id, email_date)
-            record_processed_email(msg_id)
-            processed_ids.add(msg_id)
-            recorded_count += 1
-
             if status.lower() == 'ignore':
-                print(f"✅ Logged junk email: {msg_id}")
+                record_processed_email(msg_id, 'ignore')
+                processed_ids.add(msg_id)
+                recorded_count += 1
+                print(f"✅ Ignored non-job email: {msg_id}")
             else:
+                upsert_application(company_name, role_title, status, msg_id, email_date)
+                record_processed_email(msg_id)
+                processed_ids.add(msg_id)
+                recorded_count += 1
                 received_date = email_date.date() if email_date else 'No Date'
                 print(f"✅ Success: Upserted {company_name} - {status} ({received_date})")
-            time.sleep(15)
+
+            if attempted_count < max_per_run and message_index < len(messages) - 1:
+                time.sleep(15)
         except GeminiDailyQuotaExceeded as error:
             deferred_count += 1
             quota_exhausted = True
