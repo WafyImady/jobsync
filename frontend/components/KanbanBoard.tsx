@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
   DndContext,
   DragEndEvent,
@@ -25,12 +25,60 @@ interface Application {
   date_received: string | Date;
 }
 
+type SortKey = 'date' | 'company' | 'role';
+type SortDirection = 'asc' | 'desc';
+
+interface ColumnSort {
+  key: SortKey;
+  direction: SortDirection;
+}
+
 interface ColumnProps {
   id: string;
   name: string;
   color: string;
   items: Application[];
   textColor: string;
+  sort: ColumnSort;
+  onSortChange: (sort: ColumnSort) => void;
+}
+
+const DEFAULT_SORT: ColumnSort = { key: 'date', direction: 'desc' };
+
+const SORT_OPTIONS: { key: SortKey; direction: SortDirection; label: string; icon: string }[] = [
+  { key: 'date', direction: 'desc', label: 'Date · newest first', icon: 'calendar_today' },
+  { key: 'date', direction: 'asc', label: 'Date · oldest first', icon: 'calendar_today' },
+  { key: 'company', direction: 'asc', label: 'Company · A to Z', icon: 'sort_by_alpha' },
+  { key: 'company', direction: 'desc', label: 'Company · Z to A', icon: 'sort_by_alpha' },
+  { key: 'role', direction: 'asc', label: 'Role · A to Z', icon: 'work' },
+  { key: 'role', direction: 'desc', label: 'Role · Z to A', icon: 'work' },
+];
+
+function sortApplications(items: Application[], sort: ColumnSort): Application[] {
+  const sorted = [...items];
+
+  sorted.sort((a, b) => {
+    if (sort.key === 'date') {
+      const aTime = a.date_received ? new Date(a.date_received).getTime() : NaN;
+      const bTime = b.date_received ? new Date(b.date_received).getTime() : NaN;
+      const aValid = Number.isFinite(aTime);
+      const bValid = Number.isFinite(bTime);
+
+      if (!aValid && !bValid) return 0;
+      if (!aValid) return 1;
+      if (!bValid) return -1;
+
+      return sort.direction === 'asc' ? aTime - bTime : bTime - aTime;
+    }
+
+    const aValue = (sort.key === 'company' ? a.company_name : a.role_title) || '';
+    const bValue = (sort.key === 'company' ? b.company_name : b.role_title) || '';
+    const result = aValue.localeCompare(bValue, undefined, { sensitivity: 'base' });
+
+    return sort.direction === 'asc' ? result : -result;
+  });
+
+  return sorted;
 }
 
 const COLUMNS = [
@@ -71,8 +119,34 @@ function JobCard({ app, textColor }: { app: Application, textColor: string }) {
   );
 }
 
-function Column({ id, name, color, items, textColor }: ColumnProps) {
+function Column({ id, name, color, items, textColor, sort, onSortChange }: ColumnProps) {
   const { setNodeRef, isOver } = useDroppable({ id });
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+
+    function handlePointerDown(event: MouseEvent) {
+      if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
+        setMenuOpen(false);
+      }
+    }
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') setMenuOpen(false);
+    }
+
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [menuOpen]);
+
+  const sortedItems = sortApplications(items, sort);
+
   return (
     <div
       ref={setNodeRef}
@@ -88,10 +162,63 @@ function Column({ id, name, color, items, textColor }: ColumnProps) {
           <h2 className="font-semibold text-lg text-on-surface">{name}</h2>
           <span className="px-2 py-0.5 rounded-full bg-surface-container-high text-xs text-on-surface-variant">{items.length}</span>
         </div>
-        <button className="text-on-surface-variant hover:text-on-surface"><span className="material-symbols-outlined text-[18px]">more_horiz</span></button>
+        <div className="relative" ref={menuRef}>
+          <button
+            type="button"
+            onClick={() => setMenuOpen((open) => !open)}
+            aria-label={`Sort ${name} applications`}
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            title="Sort applications"
+            className={`flex items-center justify-center w-7 h-7 rounded-full transition-colors ${
+              menuOpen
+                ? 'bg-surface-container-high text-on-surface'
+                : 'text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high'
+            }`}
+          >
+            <span className="material-symbols-outlined text-[18px]">more_horiz</span>
+          </button>
+          {menuOpen && (
+            <div
+              role="menu"
+              aria-label={`Sort ${name} applications`}
+              className="absolute right-0 top-full mt-2 z-30 w-56 rounded-xl border border-surface-container bg-surface-container-lowest p-1.5 shadow-lg"
+            >
+              <div className="px-2.5 pt-1 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-on-surface-variant">
+                Sort by
+              </div>
+              {SORT_OPTIONS.map((option, index) => {
+                const active = option.key === sort.key && option.direction === sort.direction;
+                return (
+                  <button
+                    key={`${option.key}-${option.direction}`}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={active}
+                    onClick={() => {
+                      onSortChange({ key: option.key, direction: option.direction });
+                      setMenuOpen(false);
+                    }}
+                    className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm transition-colors ${
+                      index === 2 || index === 4 ? 'mt-1.5 border-t border-surface-container pt-2.5' : ''
+                    } ${
+                      active
+                        ? 'bg-surface-container-high text-on-surface font-semibold'
+                        : 'text-on-surface-variant hover:bg-surface-container hover:text-on-surface'
+                    }`}
+                  >
+                    <span className={`material-symbols-outlined text-[16px] ${active ? textColor : ''}`}>{option.icon}</span>
+                    <span className="flex-1">{option.label}</span>
+                    {active && <span className={`material-symbols-outlined text-[16px] ${textColor}`}>check</span>}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
       </div>
       <div className="flex flex-col flex-1 min-h-[500px]">
-        {items.map((app) => <JobCard key={app.id} app={app} textColor={textColor} />)}
+        {sortedItems.map((app) => <JobCard key={app.id} app={app} textColor={textColor} />)}
       </div>
     </div>
   );
@@ -101,6 +228,7 @@ export default function KanbanBoard({ initialApplications }: { initialApplicatio
   const [prevInitial, setPrevInitial] = useState(initialApplications);
   const [applications, setApplications] = useState(initialApplications);
   const [searchQuery, setSearchQuery] = useState('');
+  const [sorts, setSorts] = useState<Record<string, ColumnSort>>({});
   const [saveError, setSaveError] = useState<string | null>(null);
   const isMounted = useSyncExternalStore(emptySubscribe, getClientSnapshot, getServerSnapshot);
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));
@@ -334,6 +462,8 @@ export default function KanbanBoard({ initialApplications }: { initialApplicatio
                   color={column.color} 
                   textColor={column.textColor} 
                   items={filteredApplications.filter(app => app.status.toLowerCase() === column.id.toLowerCase())} 
+                  sort={sorts[column.id] ?? DEFAULT_SORT}
+                  onSortChange={(sort) => setSorts((prev) => ({ ...prev, [column.id]: sort }))}
                 />
               ))}
             </div>
