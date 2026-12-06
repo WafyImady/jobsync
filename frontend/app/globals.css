@@ -1,3 +1,40 @@
+/*
+ * Material Symbols Outlined is self-hosted so the icon font always loads
+ * (the old Google Fonts request used display=optional and was skipped on
+ * first paint, which rendered icon names as plain text).
+ *
+ * The file is subset to the icons currently used by the app. If you add a new
+ * `material-symbols-outlined` icon, regenerate it with:
+ * https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200&icon_names=calendar_today,more_horiz,view_kanban,search,trending_up,bolt,verified,history&display=block
+ * and download the woff2 URL it returns to public/fonts/material-symbols-outlined.woff2.
+ */
+@font-face {
+  font-family: 'Material Symbols Outlined';
+  font-style: normal;
+  font-weight: 100 700;
+  font-display: block;
+  src: url('/fonts/material-symbols-outlined.woff2') format('woff2');
+}
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+@layer base {
+  .material-symbols-outlined {
+    font-family: 'Material Symbols Outlined';
+    font-weight: normal;
+    font-style: normal;
+    font-size: 24px;
+    line-height: 1;
+    letter-spacing: normal;
+    text-transform: none;
+    display: inline-block;
+    white-space: nowrap;
+    word-wrap: normal;
+    direction: ltr;
+    font-feature-settings: 'liga';
+    -webkit-font-feature-settings: 'liga';
+    -webkit-font-smoothing: antialiased;
+  }
+}

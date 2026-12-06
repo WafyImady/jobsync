@@ -22,7 +22,12 @@ const config: Config = {
         "secondary": "#4edea3",
         "tertiary": "#ffb95f",
         "outline": "#8c909f",
-        "outline-variant": "#424754"
+        "outline-variant": "#424754",
+        "error": "#ffb4ab",
+        "on-error": "#690005",
+        "error-container": "#93000a",
+        "on-error-container": "#ffdad6",
+        "warning": "#ffb95f"
       }
     }
   },
