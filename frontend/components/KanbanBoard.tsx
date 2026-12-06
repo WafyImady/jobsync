@@ -1,7 +1,16 @@
 'use client';
 
 import { useState, useSyncExternalStore } from 'react';
-import { DndContext, DragEndEvent, closestCorners, useDroppable, useDraggable } from '@dnd-kit/core';
+import {
+  DndContext,
+  DragEndEvent,
+  PointerSensor,
+  closestCorners,
+  useDroppable,
+  useDraggable,
+  useSensor,
+  useSensors,
+} from '@dnd-kit/core';
 import { updateApplicationStatus } from '../app/actions';
 
 const emptySubscribe = () => () => {};
@@ -63,9 +72,16 @@ function JobCard({ app, textColor }: { app: Application, textColor: string }) {
 }
 
 function Column({ id, name, color, items, textColor }: ColumnProps) {
-  const { setNodeRef } = useDroppable({ id });
+  const { setNodeRef, isOver } = useDroppable({ id });
   return (
-    <div className="flex flex-col bg-surface-container-low rounded-xl p-4 shadow-sm min-h-[640px] border border-surface-container">
+    <div
+      ref={setNodeRef}
+      className={`flex flex-col rounded-xl p-4 shadow-sm min-h-[640px] border transition-colors ${
+        isOver
+          ? 'bg-surface-container border-primary/60'
+          : 'bg-surface-container-low border-surface-container'
+      }`}
+    >
       <div className="flex items-center justify-between pb-2 mb-4">
         <div className="flex items-center gap-2">
           <span className={`w-2.5 h-2.5 rounded-full ${color}`}></span>
@@ -74,7 +90,7 @@ function Column({ id, name, color, items, textColor }: ColumnProps) {
         </div>
         <button className="text-on-surface-variant hover:text-on-surface"><span className="material-symbols-outlined text-[18px]">more_horiz</span></button>
       </div>
-      <div ref={setNodeRef} className="flex flex-col flex-1 min-h-[500px]">
+      <div className="flex flex-col flex-1 min-h-[500px]">
         {items.map((app) => <JobCard key={app.id} app={app} textColor={textColor} />)}
       </div>
     </div>
@@ -82,19 +98,55 @@ function Column({ id, name, color, items, textColor }: ColumnProps) {
 }
 
 export default function KanbanBoard({ initialApplications }: { initialApplications: Application[] }) {
+  const [prevInitial, setPrevInitial] = useState(initialApplications);
   const [applications, setApplications] = useState(initialApplications);
   const [searchQuery, setSearchQuery] = useState('');
+  const [saveError, setSaveError] = useState<string | null>(null);
   const isMounted = useSyncExternalStore(emptySubscribe, getClientSnapshot, getServerSnapshot);
+  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));
 
-  function handleDragEnd(event: DragEndEvent) {
+  if (prevInitial !== initialApplications) {
+    setPrevInitial(initialApplications);
+    setApplications(initialApplications);
+  }
+
+  async function handleDragEnd(event: DragEndEvent) {
     const { active, over } = event;
     if (!over) return;
     const applicationId = String(active.id);
     const newStatus = String(over.id);
 
-    if (COLUMNS.map(c => c.id).includes(newStatus)) {
-      setApplications(prev => prev.map(app => String(app.id) === applicationId ? { ...app, status: newStatus } : app));
-      updateApplicationStatus(applicationId, newStatus).catch(console.error);
+    if (!COLUMNS.some((c) => c.id === newStatus)) return;
+
+    const currentApp = applications.find((app) => String(app.id) === applicationId);
+    if (!currentApp || currentApp.status.toLowerCase() === newStatus.toLowerCase()) return;
+
+    const previousStatus = currentApp.status;
+    setSaveError(null);
+    setApplications((prev) =>
+      prev.map((app) =>
+        String(app.id) === applicationId ? { ...app, status: newStatus } : app
+      )
+    );
+
+    try {
+      const result = await updateApplicationStatus(applicationId, newStatus);
+      if (!result.success) {
+        setApplications((prev) =>
+          prev.map((app) =>
+            String(app.id) === applicationId ? { ...app, status: previousStatus } : app
+          )
+        );
+        setSaveError(result.error ?? 'Failed to update application status');
+      }
+    } catch (error) {
+      console.error(error);
+      setApplications((prev) =>
+        prev.map((app) =>
+          String(app.id) === applicationId ? { ...app, status: previousStatus } : app
+        )
+      );
+      setSaveError('Failed to update application status');
     }
   }
 
@@ -120,7 +172,8 @@ export default function KanbanBoard({ initialApplications }: { initialApplicatio
 
   // Filter applications based on search query
   const filteredApplications = applications.filter(app => {
-    const searchLower = searchQuery.toLowerCase();
+    const searchLower = searchQuery.trim().toLowerCase();
+    if (!searchLower) return true;
     const company = app.company_name || '';
     const role = app.role_title || '';
     
@@ -150,7 +203,30 @@ export default function KanbanBoard({ initialApplications }: { initialApplicatio
                   type="text" 
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') setSearchQuery('');
+                  }}
                 />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    aria-label="Clear search"
+                    className="ml-2 p-0.5 text-on-surface-variant hover:text-on-surface flex items-center justify-center rounded transition-colors"
+                  >
+                    <svg
+                      className="w-4 h-4"
+                      viewBox="0 0 16 16"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.75"
+                      strokeLinecap="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M4 4l8 8M12 4l-8 8" />
+                    </svg>
+                  </button>
+                )}
               </div>
             </div>
           </div>
@@ -158,6 +234,20 @@ export default function KanbanBoard({ initialApplications }: { initialApplicatio
       </header>
 
       <main className="relative z-0 w-full pt-28 pb-16">
+        {saveError && (
+          <div className="px-8 mb-4">
+            <div className="flex items-center justify-between rounded-lg border border-error/30 bg-error-container/40 px-4 py-2 text-sm text-error">
+              <span>{saveError}</span>
+              <button
+                type="button"
+                onClick={() => setSaveError(null)}
+                className="ml-4 text-xs font-semibold underline hover:opacity-80"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        )}
         {/* TOP STATS DASHBOARD */}
         <section className="px-8 mb-8 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           
@@ -234,7 +324,7 @@ export default function KanbanBoard({ initialApplications }: { initialApplicatio
         </section>
 
         <section className="px-8 w-full overflow-x-auto">
-          <DndContext collisionDetection={closestCorners} onDragEnd={handleDragEnd}>
+          <DndContext sensors={sensors} collisionDetection={closestCorners} onDragEnd={handleDragEnd}>
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-5 min-w-[1240px] xl:min-w-0">
               {COLUMNS.map((column) => (
                 <Column 
